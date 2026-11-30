@@ -167,7 +167,10 @@ ssh -i "${VM_KEY:?}" -o BatchMode=yes -o IdentitiesOnly=yes \
 
 1. VirtualBox 报启动成功后，复查 `VMState`，等 Ubuntu 就绪后再试第二跳 SSH；在 Ubuntu 查 Gateway 和代理状态。若服务均已启动但仍不回复，再按渠道、代理或模型错误查日志。
 2. 在原先失联的微信或飞书会话发一条短测试消息，收到真实回复才算恢复。需要验证历史时，打开一条已知的旧会话，不把实际会话或日志上传到仓库。
-3. **2026-11-30 实例：** ECS 到 MacBook 可达，VM 第二跳拒绝连接；在正确的账号下确认 `aborted-saved` 和 `vga` 恢复报错，经确认丢弃保存状态，后台开机后使用者确认 Hermes 已恢复。未核实具体触发原因，也未重测断电后重启。
+3. **2026-11-30 故障记录：**
+   - **现象：** ECS → MacBook 可达，但 MacBook → Ubuntu 的 SSH 返回 `Connection refused`。在 Mac 运维账号下确认 `VMState="aborted-saved"`，尝试正常后台启动一次，报 `Failed to load unit 'vga' (VERR_SSM_DATA_UNIT_FORMAT_CHANGED)`。
+   - **可能诱因（未证实）：** 异常断电可能导致下次虚拟机启动或恢复失败，本次可作为排查线索。尚未确认是否确实发生过异常断电，也没有日志或复现实验表明断电造成了本次 `vga` 恢复错误。若再发生，先比对宿主机电源／关机记录、VM 自启项日志和 VirtualBox 启动日志的时间。
+   - **本次有效修复：** 经确认不用保留未保存的内存现场，在 Mac 运维账号下执行上文命令：`"$VBOX" discardstate hermes-ubuntu && "$VBOX" startvm hermes-ubuntu --type headless`。仅丢弃保存的运行状态，不删除虚拟硬盘。VirtualBox 确认后台启动成功，使用者随后确认 Hermes 能回复。未修改自启配置，也未做断电重启测试。
 4. **自启的三道关：** 分开检查 Mac 开机、VirtualBox 启动、Ubuntu 服务启动。在 Mac 可用 `pmset -g custom` 查询实际电源策略，再检查 VM 启动项的 `launchctl print system/<实际VM启动项标签>` 和日志；确认它使用正确的运维账号，区分没有触发和触发后启动失败。Mac 能 SSH 不证明它本次由通电自动开机，也不证明启动项有执行。本次至少证实即使手动 `startvm`，也会被旧保存状态挡住。Ubuntu 层再查 `systemctl is-enabled` 和 `is-active`。如需实测，安排维护窗口，优先做一次正常重启验收；不要直接拔电，也不要在未确认本地 Gateway 停止时启动云端第二实例。
 
 ## 临时使用旧 Mac
