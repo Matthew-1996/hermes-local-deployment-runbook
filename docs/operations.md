@@ -1,5 +1,7 @@
 # Operations Runbook
 
+Hermes 无法回复但仍能远程连到 MacBook 时，先看[定位与恢复](#macbook-上-hermes-失联定位与恢复)。
+
 ## 日常健康检查
 
 ### ECS 中转机
@@ -120,6 +122,53 @@ ssh -p <VM_NAT_SSH_PORT> <VM_USER>@127.0.0.1
 ```
 
 不要把密码写进命令、脚本或 Shell 历史。密码认证场景由操作者在提示符中手工输入。
+
+## MacBook 上 Hermes 失联：定位与恢复
+
+若阿里云 Workbench 仍能 SSH 到 MacBook，但第二跳到 Ubuntu 返回 `Connection refused`，先查 MacBook 上的 VM 和 NAT 转发。这个错误发生在 SSH 密钥验证前；不要先换密钥、改安全组或重启宿主机。
+
+### 1. 确认三个环境和 VM 的注册归属
+
+- **ECS → MacBook**：在 Workbench 的 ECS Shell 用上文第一跳，连接 ECS 的回环转发端口。第一跳成功只说明 MacBook 和这条隧道可达。
+- **MacBook → Ubuntu**：保留第一跳登录的 **Mac 运维账号**，它也是本次确认的 VirtualBox VM 注册账号。不要切到日常桌面账号找 VM；两者的 VirtualBox 注册表可不同。本次桌面账号里只有一条无法访问的 Windows VM 记录，与 Hermes 无关。
+- **Ubuntu**：从 MacBook 的运维账号用各自的本地参数进行第二跳。`systemctl` 只在这个 Ubuntu Shell 中运行，不要在 macOS 中运行。
+
+先在 MacBook 运维账号下执行（`hermes-ubuntu` 为本文使用的 VM 名称）：
+
+```bash
+VBOX=/Applications/VirtualBox.app/Contents/MacOS/VBoxManage
+"$VBOX" list vms
+"$VBOX" showvminfo hermes-ubuntu --machinereadable | grep -E '^(CfgFile|VMState)='
+```
+
+`CfgFile` 是本机实际 `.vbox` 配置位置；不要根据另一个账号的默认目录猜，也不要公开该路径。已确认使用专用密钥的第二跳可用下列模板：先在当前 MacBook Shell 用私下保存的值设置 `VM_KEY`（该账号下的私钥路径）、`VM_NAT_SSH_PORT` 和 `VM_USER`。
+
+```bash
+ssh -i "${VM_KEY:?}" -o BatchMode=yes -o IdentitiesOnly=yes \
+  -o StrictHostKeyChecking=yes -o ConnectTimeout=8 -p "${VM_NAT_SSH_PORT:?}" \
+  "${VM_USER:?}@127.0.0.1" \
+  'hostname; systemctl is-active hermes-gateway.service mihomo.service'
+```
+
+保留主机密钥校验；如果出现 host key 变化，先确认指纹，不要绕过校验。仓库不记录真实账号、端口绑定配置、私钥路径或凭据。
+
+### 2. 按 VM 状态恢复
+
+1. `running`：不再启动；如果第二跳仍拒绝连接，检查该 VM 的 NAT SSH 转发和 Ubuntu SSH 服务。
+2. `poweroff` / `saved` / `aborted-saved`：先尝试一次正常的后台启动 `"$VBOX" startvm hermes-ubuntu --type headless`。`paused` 则用 `"$VBOX" controlvm hermes-ubuntu resume`。未知状态先看报错，不盲目反复重试。
+3. **已知异常：** `VMState="aborted-saved"` 且启动报 `Failed to load unit 'vga' (VERR_SSM_DATA_UNIT_FORMAT_CHANGED)`，说明保存的执行状态无法恢复；仅凭这条错误不能确定由哪次更新、关机或断电触发，也不能判断虚拟硬盘损坏。若必须保留未保存现场，停止操作，比对保存时和当前的 VirtualBox 版本、查看 VM 日志。
+4. **仅在用户确认可放弃内存现场后**，在同一 MacBook 运维 Shell 执行下面的恢复命令。它不删除虚拟硬盘、不回滚快照、不重装 Hermes。已经落盘的历史和配置仍在原盘；未保存的编辑、运行中的任务和未落盘数据可能丢失。不要把丢弃保存状态编入无条件重试脚本。
+
+```bash
+"$VBOX" discardstate hermes-ubuntu && "$VBOX" startvm hermes-ubuntu --type headless
+```
+
+### 3. 验收并判断自启是否生效
+
+1. VirtualBox 报启动成功后，复查 `VMState`，等 Ubuntu 就绪后再试第二跳 SSH；在 Ubuntu 查 Gateway 和代理状态。若服务均已启动但仍不回复，再按渠道、代理或模型错误查日志。
+2. 在原先失联的微信或飞书会话发一条短测试消息，收到真实回复才算恢复。需要验证历史时，打开一条已知的旧会话，不把实际会话或日志上传到仓库。
+3. **2026-11-30 实例：** ECS 到 MacBook 可达，VM 第二跳拒绝连接；在正确的账号下确认 `aborted-saved` 和 `vga` 恢复报错，经确认丢弃保存状态，后台开机后使用者确认 Hermes 已恢复。未核实具体触发原因，也未重测断电后重启。
+4. **自启的三道关：** 分开检查 Mac 开机、VirtualBox 启动、Ubuntu 服务启动。在 Mac 可用 `pmset -g custom` 查询实际电源策略，再检查 VM 启动项的 `launchctl print system/<实际VM启动项标签>` 和日志；确认它使用正确的运维账号，区分没有触发和触发后启动失败。Mac 能 SSH 不证明它本次由通电自动开机，也不证明启动项有执行。本次至少证实即使手动 `startvm`，也会被旧保存状态挡住。Ubuntu 层再查 `systemctl is-enabled` 和 `is-active`。如需实测，安排维护窗口，优先做一次正常重启验收；不要直接拔电，也不要在未确认本地 Gateway 停止时启动云端第二实例。
 
 ## 临时使用旧 Mac
 
